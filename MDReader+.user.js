@@ -9,6 +9,7 @@
 // @connect      api.mangadex.org
 // @connect      *
 // @run-at       document-start
+// @license      Apache-2.0
 // ==/UserScript==
 
 (() => {
