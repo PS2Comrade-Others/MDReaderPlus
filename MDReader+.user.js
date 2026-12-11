@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         MDReader+
 // @namespace    local.mdex.reader
-// @version      0.1-alpha
+// @version      0.1.1-alpha
 // @author       PS2Comrade
 // @description  (maybe) a better reader for MangaDex
 // @match        *://mangadex.org/*
@@ -18,6 +18,7 @@
     const API_BASE = 'https://api.mangadex.org';
     const PREFS_KEY = 'mdreader_plus_prefs_v1';
     const SVG_NS = 'http://www.w3.org/2000/svg';
+    const AT_HOME_TTL_MS = 12 * 60 * 1000;
 
     const defaultPrefs = {
         mode: 'paged',     // 'paged' | 'strip'
@@ -44,6 +45,10 @@
         prevChapterId: null,
         nextChapterId: null,
         pages: [],
+        pageFiles: [],
+        chapterHash: null,
+        atHomeFetchedAt: 0,
+        atHomeRefreshPromise: null,
         dims: new Map(),           // page index -> { w, h }
         imgPool: new Map(),        // page index -> decoded <img> element
         blobUrls: new Set(),       // fallback object URLs to revoke on cleanup
@@ -295,6 +300,14 @@
             letter-spacing: 0.02em !important;
             padding: 0 4px !important;
             white-space: nowrap !important;
+        }
+        .cmd-ext-link {
+            color: #ff6740 !important;
+            text-decoration: underline !important;
+            font-weight: 600 !important;
+        }
+        .cmd-ext-link:hover {
+            color: #ff8a6b !important;
         }
 
         /* right-side icon dock */
@@ -598,7 +611,7 @@
         return new Promise((resolve, reject) => {
             const headers = {
                 'Accept': 'application/json',
-                'User-Agent': 'MDReader+/0.1-alpha (Userscript)'
+                'User-Agent': 'MDReader+/0.1.1-alpha (Userscript)'
             };
             if (bodyObj) headers['Content-Type'] = 'application/json';
             if (bearerToken) headers['Authorization'] = `Bearer ${bearerToken}`;
@@ -648,6 +661,40 @@
                 ontimeout: () => reject(new Error('Image Timeout'))
             });
         });
+    }
+
+    // refresh MangaDex@Home baseUrl when temporary tokens exceed ~12 min
+    async function refreshAtHomeBaseUrl(chapterId) {
+        if (!chapterId || STATE.activeChapterId !== chapterId) return false;
+        if (STATE.atHomeRefreshPromise) return STATE.atHomeRefreshPromise;
+
+        STATE.atHomeRefreshPromise = (async () => {
+            try {
+                const atHomeRes = await gmApiGet(`${API_BASE}/at-home/server/${chapterId}`);
+                if (STATE.activeChapterId !== chapterId || !atHomeRes?.chapter?.data?.length) return false;
+
+                const { baseUrl, chapter } = atHomeRes;
+                STATE.chapterHash = chapter.hash;
+                STATE.pageFiles = chapter.data;
+                STATE.atHomeFetchedAt = Date.now();
+                STATE.pages = chapter.data.map(file => `${baseUrl}/data/${chapter.hash}/${file}`);
+
+                // rewrite src on any pool images that haven't finished loading yet
+                for (const [idx, img] of STATE.imgPool.entries()) {
+                    if ((!img.complete || img.naturalWidth === 0) && STATE.pages[idx]) {
+                        img.dataset.retriedToken = '1';
+                        img.src = STATE.pages[idx];
+                    }
+                }
+                return true;
+            } catch (_) {
+                return false;
+            } finally {
+                STATE.atHomeRefreshPromise = null;
+            }
+        })();
+
+        return STATE.atHomeRefreshPromise;
     }
 
     // grab the logged-in OIDC access token if the user has an active session
@@ -707,6 +754,11 @@
 
     // keeps pre-decoded <img> nodes cached in memory so page flips don't re-decode
     function getOrCreatePageImg(idx, onReady = null) {
+        const tokenExpired = STATE.atHomeFetchedAt > 0 && (Date.now() - STATE.atHomeFetchedAt > AT_HOME_TTL_MS);
+        if (tokenExpired && STATE.activeChapterId) {
+            refreshAtHomeBaseUrl(STATE.activeChapterId);
+        }
+
         if (STATE.imgPool.has(idx)) {
             const existing = STATE.imgPool.get(idx);
             if (onReady && existing.complete && existing.naturalWidth > 0) {
@@ -722,7 +774,8 @@
         img.dataset.idx = idx;
         img.decoding = 'async';
         img.fetchPriority = Math.abs(idx - STATE.currentPage) <= 3 ? 'high' : 'low';
-        let triedFallback = false;
+        let triedTokenRefresh = false;
+        let triedBlobFallback = false;
 
         const markReady = () => {
             img.style.minHeight = '0';
@@ -741,8 +794,16 @@
             else markReady();
         };
         img.onerror = async () => {
-            if (!triedFallback) {
-                triedFallback = true;
+            if (!triedTokenRefresh && STATE.atHomeFetchedAt > 0 && (Date.now() - STATE.atHomeFetchedAt > AT_HOME_TTL_MS)) {
+                triedTokenRefresh = true;
+                const refreshed = await refreshAtHomeBaseUrl(STATE.activeChapterId);
+                if (refreshed && STATE.pages[idx]) {
+                    img.src = STATE.pages[idx];
+                    return;
+                }
+            }
+            if (!triedBlobFallback) {
+                triedBlobFallback = true;
                 try {
                     img.src = await fetchBlobFallback(STATE.pages[idx]);
                     return;
@@ -792,7 +853,7 @@
 
     async function prefetchNextChapter(nextId) {
         if (!nextId || (STATE.nextChapterPrefetch && STATE.nextChapterPrefetch.chapterId === nextId)) return;
-        STATE.nextChapterPrefetch = { chapterId: nextId, pages: null, chapterNum: null, warmedImgs: [] };
+        STATE.nextChapterPrefetch = { chapterId: nextId, pages: null, chapterNum: null, fetchedAt: 0, warmedImgs: [] };
         try {
             const [metaRes, atHomeRes] = await Promise.all([
                 gmApiGet(`${API_BASE}/chapter/${nextId}`).catch(() => null),
@@ -801,6 +862,7 @@
             if (!STATE.nextChapterPrefetch || STATE.nextChapterPrefetch.chapterId !== nextId) return;
             const urls = (atHomeRes.chapter?.data || []).map(f => `${atHomeRes.baseUrl}/data/${atHomeRes.chapter.hash}/${f}`);
             STATE.nextChapterPrefetch.pages = urls;
+            STATE.nextChapterPrefetch.fetchedAt = Date.now();
             STATE.nextChapterPrefetch.chapterNum = metaRes?.data?.attributes?.chapter || 'Oneshot';
             STATE.nextChapterPrefetch.warmedImgs = urls.slice(0, 6).map(u => {
                 const warm = new Image();
@@ -994,7 +1056,7 @@
         const nextBtn = document.getElementById('cmd-next-ch');
         const zoomVal = document.getElementById('cmd-zoom-val');
 
-        if (chLabel) {
+        if (chLabel && !chLabel.dataset.external) {
             if (STATE.pages.length > 0) {
                 const paired = canPairAt(STATE.currentPage);
                 const pageStr = paired
@@ -1248,7 +1310,7 @@
         brandTitle.textContent = 'MDReader+';
         const brandVer = document.createElement('span');
         brandVer.className = 'cmd-brand-ver';
-        brandVer.textContent = 'v0.1-alpha';
+        brandVer.textContent = 'v0.1.1-alpha';
         brandHeader.append(brandTitle, brandVer);
         helpCard.appendChild(brandHeader);
 
@@ -1293,11 +1355,17 @@
         }
         STATE.blobUrls.clear();
         STATE.pages = [];
+        STATE.pageFiles = [];
+        STATE.chapterHash = null;
+        STATE.atHomeFetchedAt = 0;
+        STATE.atHomeRefreshPromise = null;
         STATE.activeChapterId = null;
         STATE.prevChapterId = null;
         STATE.nextChapterId = null;
         STATE.lastRenderedPage = -1;
         STATE.helpOpen = false;
+        const chLabel = document.getElementById('cmd-ch-label');
+        if (chLabel) delete chLabel.dataset.external;
         if (!keepUi) {
             document.documentElement.classList.remove('clean-md-lock');
             const root = document.getElementById('clean-md-root');
@@ -1327,7 +1395,7 @@
         }
     }
 
-    // deduplicate scanlation groups by chapter number while preserving current chapter ID
+    // paginate >500 chapter feeds, sort null-numbered chapters to the end, and deduplicate groups
     async function loadAdjacentChapters(mangaId, currentChapterId, lang) {
         if (!mangaId) return;
         const cacheKey = `${mangaId}:${lang}`;
@@ -1336,15 +1404,40 @@
             return;
         }
         try {
-            const feedUrl = `${API_BASE}/manga/${mangaId}/feed?translatedLanguage[]=${encodeURIComponent(lang)}&order[chapter]=asc&limit=500&contentRating[]=safe&contentRating[]=suggestive&contentRating[]=erotica&contentRating[]=pornographic`;
-            const feedRes = await gmApiGet(feedUrl);
-            if (STATE.activeChapterId !== currentChapterId) return;
+            const limit = 500;
+            let offset = 0;
+            let total = Infinity;
+            const allItems = [];
 
-            const items = feedRes.data || [];
+            while (offset < total) {
+                const feedUrl = `${API_BASE}/manga/${mangaId}/feed?translatedLanguage[]=${encodeURIComponent(lang)}&order[volume]=asc&order[chapter]=asc&limit=${limit}&offset=${offset}&contentRating[]=safe&contentRating[]=suggestive&contentRating[]=erotica&contentRating[]=pornographic`;
+                const feedRes = await gmApiGet(feedUrl);
+                if (STATE.activeChapterId !== currentChapterId) return;
+
+                const batch = feedRes?.data || [];
+                allItems.push(...batch);
+                total = typeof feedRes?.total === 'number' ? feedRes.total : allItems.length;
+                if (batch.length < limit) break;
+                offset += limit;
+            }
+
+            // push chapter: null (unnumbered oneshots/extras) after numbered chapters in numeric order
+            allItems.sort((a, b) => {
+                const ca = a.attributes?.chapter;
+                const cb = b.attributes?.chapter;
+                if (ca == null && cb == null) return 0;
+                if (ca == null) return 1;
+                if (cb == null) return -1;
+                const na = parseFloat(ca);
+                const nb = parseFloat(cb);
+                if (!Number.isNaN(na) && !Number.isNaN(nb) && na !== nb) return na - nb;
+                return String(ca).localeCompare(String(cb), undefined, { numeric: true });
+            });
+
             const deduped = [];
             const seenCh = new Map();
-            for (const item of items) {
-                const chKey = item.attributes?.chapter ?? item.id;
+            for (const item of allItems) {
+                const chKey = item.attributes?.chapter != null ? `ch:${item.attributes.chapter}` : `id:${item.id}`;
                 if (item.id === currentChapterId) {
                     if (seenCh.has(chKey)) deduped[seenCh.get(chKey)] = item;
                     else { seenCh.set(chKey, deduped.length); deduped.push(item); }
@@ -1392,7 +1485,7 @@
             document.body.appendChild(root);
 
             stage.addEventListener('click', (e) => {
-                if (PREFS.mode !== 'paged') return;
+                if (e.button !== 0 || PREFS.mode !== 'paged') return;
                 const ratio = e.clientX / window.innerWidth;
                 if (PREFS.rtl) {
                     if (ratio <= 0.5) stepPaged(1);
@@ -1436,28 +1529,36 @@
         wakeHud();
         updateChrome();
 
-        // use prefetched chapter data immediately if we already warmed it up
-        if (STATE.nextChapterPrefetch && STATE.nextChapterPrefetch.chapterId === chapterId && STATE.nextChapterPrefetch.pages) {
+        // use prefetched chapter data immediately if we already warmed it up & token isn't stale
+        if (
+            STATE.nextChapterPrefetch &&
+            STATE.nextChapterPrefetch.chapterId === chapterId &&
+            STATE.nextChapterPrefetch.pages &&
+            (Date.now() - STATE.nextChapterPrefetch.fetchedAt < AT_HOME_TTL_MS)
+        ) {
             const pre = STATE.nextChapterPrefetch;
             STATE.nextChapterPrefetch = null;
             STATE.pages = pre.pages;
+            STATE.atHomeFetchedAt = pre.fetchedAt;
             STATE.chapterNum = pre.chapterNum;
             loadAdjacentChapters(STATE.mangaId, chapterId, STATE.lang);
             renderStage();
             startFullChapterPreload(chapterId, 0);
             return;
         }
+        STATE.nextChapterPrefetch = null;
 
         try {
             const [metaRes, atHomeRes] = await Promise.all([
                 gmApiGet(`${API_BASE}/chapter/${chapterId}`).catch(() => null),
-                gmApiGet(`${API_BASE}/at-home/server/${chapterId}`)
+                gmApiGet(`${API_BASE}/at-home/server/${chapterId}`).catch(() => null)
             ]);
 
             if (STATE.activeChapterId !== chapterId) return;
 
+            const attrs = metaRes?.data?.attributes;
+            const extUrl = attrs?.externalUrl;
             if (metaRes) {
-                const attrs = metaRes.data?.attributes;
                 const relManga = metaRes.data?.relationships?.find(r => r.type === 'manga');
                 STATE.mangaId = relManga?.id || STATE.mangaId;
                 STATE.chapterNum = attrs?.chapter || 'Oneshot';
@@ -1465,13 +1566,32 @@
                 loadAdjacentChapters(STATE.mangaId, chapterId, STATE.lang);
             }
 
-            const { baseUrl, chapter } = atHomeRes;
+            const baseUrl = atHomeRes?.baseUrl;
+            const chapter = atHomeRes?.chapter;
             if (!chapter?.data?.length) {
                 const chLabel = document.getElementById('cmd-ch-label');
-                if (chLabel) chLabel.textContent = 'Empty (0p)';
+                if (chLabel) {
+                    if (extUrl) {
+                        chLabel.dataset.external = '1';
+                        chLabel.replaceChildren();
+                        const prefix = document.createTextNode(`Ch.${STATE.chapterNum ?? '?'} / `);
+                        const link = document.createElement('a');
+                        link.className = 'cmd-ext-link';
+                        link.href = extUrl;
+                        link.target = '_blank';
+                        link.rel = 'noopener noreferrer';
+                        link.textContent = 'External Chapter ↗';
+                        chLabel.append(prefix, link);
+                    } else {
+                        chLabel.textContent = 'Empty (0p)';
+                    }
+                }
                 return;
             }
 
+            STATE.chapterHash = chapter.hash;
+            STATE.pageFiles = chapter.data;
+            STATE.atHomeFetchedAt = Date.now();
             STATE.pages = chapter.data.map(file => `${baseUrl}/data/${chapter.hash}/${file}`);
             renderStage();
             startFullChapterPreload(chapterId, 0);
@@ -1492,6 +1612,7 @@
 
         if (e.key === 'Escape') {
             e.preventDefault();
+            e.stopPropagation();
             e.stopImmediatePropagation();
             if (STATE.helpOpen) toggleHelpCard(false);
             else exitToTitle();
@@ -1499,12 +1620,14 @@
         }
         if (e.key === '?') {
             e.preventDefault();
+            e.stopPropagation();
             e.stopImmediatePropagation();
             toggleHelpCard();
             return;
         }
         if (key === 'm') {
             e.preventDefault();
+            e.stopPropagation();
             e.stopImmediatePropagation();
             PREFS.mode = PREFS.mode === 'strip' ? 'paged' : 'strip';
             if (PREFS.mode === 'strip') PREFS.spread = false;
@@ -1514,6 +1637,7 @@
         }
         if (key === 's') {
             e.preventDefault();
+            e.stopPropagation();
             e.stopImmediatePropagation();
             PREFS.mode = 'paged';
             PREFS.spread = !PREFS.spread;
@@ -1524,6 +1648,7 @@
         }
         if (key === 'f') {
             e.preventDefault();
+            e.stopPropagation();
             e.stopImmediatePropagation();
             const order = ['height', 'width', 'original'];
             PREFS.fit = order[(order.indexOf(PREFS.fit) + 1) % order.length];
@@ -1533,6 +1658,7 @@
         }
         if (key === 'r') {
             e.preventDefault();
+            e.stopPropagation();
             e.stopImmediatePropagation();
             PREFS.rtl = !PREFS.rtl;
             savePrefs();
@@ -1541,30 +1667,35 @@
         }
         if (e.key === '[' || key === 'p') {
             e.preventDefault();
+            e.stopPropagation();
             e.stopImmediatePropagation();
             if (STATE.prevChapterId) navigateToChapter(STATE.prevChapterId);
             return;
         }
         if (e.key === ']' || key === 'n') {
             e.preventDefault();
+            e.stopPropagation();
             e.stopImmediatePropagation();
             if (STATE.nextChapterId) navigateToChapter(STATE.nextChapterId);
             return;
         }
         if (e.key === '=' || e.key === '+') {
             e.preventDefault();
+            e.stopPropagation();
             e.stopImmediatePropagation();
             setZoom(PREFS.zoom + 0.15);
             return;
         }
         if (e.key === '-') {
             e.preventDefault();
+            e.stopPropagation();
             e.stopImmediatePropagation();
             setZoom(PREFS.zoom - 0.15);
             return;
         }
         if (e.key === '0') {
             e.preventDefault();
+            e.stopPropagation();
             e.stopImmediatePropagation();
             setZoom(1);
             return;
@@ -1572,12 +1703,14 @@
 
         if (e.key === 'ArrowDown') {
             e.preventDefault();
+            e.stopPropagation();
             e.stopImmediatePropagation();
             root.scrollBy({ top: window.innerHeight * 0.45, behavior: 'smooth' });
             return;
         }
         if (e.key === 'ArrowUp') {
             e.preventDefault();
+            e.stopPropagation();
             e.stopImmediatePropagation();
             root.scrollBy({ top: -window.innerHeight * 0.45, behavior: 'smooth' });
             return;
@@ -1586,19 +1719,23 @@
         if (PREFS.mode === 'paged') {
             if (e.key === 'ArrowRight' || key === 'd') {
                 e.preventDefault();
+                e.stopPropagation();
                 e.stopImmediatePropagation();
                 stepPaged(PREFS.rtl ? -1 : 1);
             } else if (e.key === 'ArrowLeft' || key === 'a') {
                 e.preventDefault();
+                e.stopPropagation();
                 e.stopImmediatePropagation();
                 stepPaged(PREFS.rtl ? 1 : -1);
             } else if (e.key === ' ') {
                 e.preventDefault();
+                e.stopPropagation();
                 e.stopImmediatePropagation();
                 stepPaged(e.shiftKey ? -1 : 1);
             }
         } else if (PREFS.mode === 'strip' && e.key === ' ') {
             e.preventDefault();
+            e.stopPropagation();
             e.stopImmediatePropagation();
             root.scrollBy({ top: (e.shiftKey ? -1 : 1) * window.innerHeight * 0.85, behavior: 'smooth' });
         }
@@ -1639,6 +1776,5 @@
     });
     window.addEventListener('popstate', () => checkRoute());
     window.addEventListener('keydown', handleKeydown, { capture: true });
-    document.addEventListener('keydown', handleKeydown, { capture: true });
     checkRoute();
 })();
