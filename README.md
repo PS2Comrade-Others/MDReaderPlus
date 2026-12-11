@@ -20,7 +20,7 @@ more soon!
 ### Installation 
 
 - Install your favourite userscript engine ([Tampermonkey](https://www.tampermonkey.net/), [Violentmonkey](https://violentmonkey.github.io/), [ScriptCat](https://scriptcat.org/en) whatever you like)
-- Hop over to [OpenUserJS page of ours](https://openuserjs.org/scripts/PS2Comrade/MDReader%2B)
+- Hop over to [OpenUserJS page of ours](https://openuserjs.org/scripts/PS2Comrade/MDReader%2B) or [here](https://github.com/PS2Comrade-Others/MDReaderPlus/raw/refs/heads/main/MDReader+.user.js)
 - Then press install and hop over to any chapter of your favourite manga on MD
 
 ### Preview :-
