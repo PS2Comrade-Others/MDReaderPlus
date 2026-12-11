@@ -3,7 +3,7 @@
 // @namespace    local.mdex.reader
 // @version      0.1-alpha
 // @author       PS2Comrade
-// @description  Cubari/Comix-inspired minimal GPU-accelerated reader for MangaDex
+// @description  (maybe) a better reader for MangaDex
 // @match        *://mangadex.org/*
 // @grant        GM_xmlhttpRequest
 // @connect      api.mangadex.org
