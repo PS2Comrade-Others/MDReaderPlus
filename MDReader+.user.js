@@ -3,7 +3,7 @@
 // @namespace    local.mdex.reader
 // @version      0.2-beta
 // @author       PS2Comrade
-// @description  Minimal reader overlay for MangaDex
+// @description  (maybe) a better reader for MangaDex
 // @match        *://mangadex.org/*
 // @match        *://forums.mangadex.org/*
 // @grant        GM_xmlhttpRequest
@@ -19,7 +19,7 @@
 (() => {
     'use strict';
 
-    // Sub-frame styling when forums.mangadex.org is loaded inside the reader's mini-window
+    // trim forum chrome if embedded in a frame
     if (location.hostname === 'forums.mangadex.org') {
         if (window.self !== window.top) {
             const subStyle = document.createElement('style');
@@ -32,7 +32,7 @@
         return;
     }
 
-    // Strip X-Frame-Options / frame-ancestors CSP on forums.mangadex.org so the real site embeds in our iframe
+    // strip frame-blocking headers on chromium/tampermonkey
     if (typeof GM_webRequest === 'function') {
         try {
             GM_webRequest([
@@ -212,7 +212,7 @@
             settingsTitle: 'Ustawienia',
             langSection: 'Języki',
             uiLang: 'Język interfejsu',
-            fallbackLangs: 'Języki zapasowe',
+            fallbackLangs: 'Jęki zapasowe',
             fallbackHint: 'Używane po kolei, gdy rozdział jest niedostępny w bieżącym języku',
             displaySection: 'Wyświetlanie',
             themePreset: 'Motyw',
@@ -783,21 +783,21 @@
 
     const defaultPrefs = {
         mode: 'paged',          // 'paged' | 'strip'
-        spread: false,          // 2-page spread (paged mode only)
-        spreadOffset: false,    // shifts spread pairing by +1 page
-        spreadGap: 0,           // px gap between paired pages
+        spread: false,
+        spreadOffset: false,    // shifts spread pairing by 1 page
+        spreadGap: 0,
         fit: 'height',          // 'height' | 'width' | 'original'
-        rtl: false,             // false = LTR, true = RTL
-        zoom: 1,                // 0.5x to 3.0x
+        rtl: false,
+        zoom: 1,
         uiLang: 'en',
         fallbackLangs: 'en, ja, fr, ru',
         theme: 'auto',          // 'auto' | 'oled' | 'slate' | 'sepia'
-        forumInReader: true,    // true = open mini forum website inside reader, false = new tab
-        brightness: 100,        // 50 to 130 (%)
-        contrast: 100,          // 70 to 130 (%)
-        dataSaver: false,       // false = original, true = compressed
-        cropBorders: false,     // trim uniform margins
-        seriesMemory: true,     // remember per-manga layout overrides
+        forumInReader: true,    // popup window vs new tab
+        brightness: 100,
+        contrast: 100,
+        dataSaver: false,
+        cropBorders: false,
+        seriesMemory: true,
         binds: Object.assign({}, DEFAULT_BINDS)
     };
 
@@ -860,15 +860,15 @@
         chapterHash: null,
         atHomeFetchedAt: 0,
         atHomeRefreshPromise: null,
-        dims: new Map(),           // page index -> { w, h }
-        cropInsets: new Map(),     // page index -> { top, right, bottom, left } (%)
-        imgPool: new Map(),        // page index -> <img> element
-        stripEls: [],              // cached strip elements for scroll tracking
-        blobUrls: new Set(),       // object URLs to revoke on cleanup
+        dims: new Map(),           // idx -> { w, h }
+        cropInsets: new Map(),     // idx -> { top, right, bottom, left } (%)
+        imgPool: new Map(),        // idx -> <img>
+        stripEls: [],
+        blobUrls: new Set(),
         preloadAbort: false,
         feedCache: new Map(),
-        feedItems: [],             // deduplicated chapters for switcher
-        allUploadsByCh: new Map(), // chKey -> uploads array
+        feedItems: [],
+        allUploadsByCh: new Map(),
         nextChapterPrefetch: null,
         markedReadSet: new Set(),
         forumThreadId: null,
@@ -947,7 +947,7 @@
             display: none !important;
         }
 
-        /* preload bar along the top */
+        /* top preload bar */
         #clean-md-progress {
             position: fixed !important;
             top: 0 !important;
@@ -961,7 +961,7 @@
             pointer-events: none !important;
         }
 
-        /* main reader stage */
+        /* reader stage */
         #clean-md-stage {
             display: flex !important;
             flex-direction: column !important;
@@ -993,7 +993,7 @@
             overflow: visible !important;
         }
 
-        /* dual-layer slide wrapper for page turn transitions */
+        /* slide transition layers */
         .clean-md-slide {
             display: flex !important;
             flex-direction: row !important;
@@ -1038,7 +1038,7 @@
         .anim-in-prev  { animation: cmdSlideInPrev 240ms cubic-bezier(0.22, 1, 0.36, 1) both; }
         .anim-out-prev { animation: cmdSlideOutPrev 220ms cubic-bezier(0.22, 1, 0.36, 1) both; }
 
-        /* page images */
+        /* pages */
         #clean-md-root .clean-md-page {
             display: block !important;
             user-select: none !important;
@@ -1062,7 +1062,7 @@
             transform: translate3d(0, 0, 0) !important;
         }
 
-        /* strip mode fit rules */
+        /* strip fit */
         #clean-md-stage:not(.paged-mode).fit-width .clean-md-page {
             width: calc(min(94vw, 920px) * var(--cmd-zoom, 1)) !important;
             height: auto !important;
@@ -1083,7 +1083,7 @@
             transform-origin: top center !important;
         }
 
-        /* single-page mode fit rules */
+        /* single page fit */
         #clean-md-stage.paged-mode.fit-height .clean-md-slide:not(.is-pair) .clean-md-page {
             max-height: calc(100vh * var(--cmd-zoom, 1)) !important;
             max-width: calc(100vw * var(--cmd-zoom, 1)) !important;
@@ -1111,7 +1111,7 @@
             transform-origin: top center !important;
         }
 
-        /* 2-page spread sizing */
+        /* spread fit */
         #clean-md-stage.paged-mode .clean-md-slide.is-pair .clean-md-page {
             max-width: calc(49.8vw * var(--cmd-zoom, 1)) !important;
             max-height: calc(100vh * var(--cmd-zoom, 1)) !important;
@@ -1120,7 +1120,6 @@
             object-fit: contain !important;
         }
 
-        /* end-of-chapter strip button */
         #cmd-strip-footer {
             margin: 24px 0 12px !important;
             padding: 14px 22px !important;
@@ -1145,7 +1144,7 @@
             cursor: default !important;
         }
 
-        /* floating HUD chrome */
+        /* hud */
         .cmd-chrome {
             opacity: 0.35;
             transition: opacity 180ms ease;
@@ -1156,7 +1155,6 @@
             opacity: 1 !important;
         }
 
-        /* top-right chapter pill */
         #cmd-top-pill {
             position: fixed !important;
             top: 14px !important;
@@ -1212,7 +1210,7 @@
             font-weight: 600 !important;
         }
 
-        /* chapter & group dropdown */
+        /* chapter switcher */
         #cmd-ch-dropdown {
             position: fixed !important;
             top: 56px !important;
@@ -1277,7 +1275,7 @@
             background: color-mix(in srgb, var(--cmd-accent) 22%, transparent) !important;
         }
 
-        /* right-side icon dock */
+        /* side dock */
         #cmd-side-dock {
             position: fixed !important;
             top: 56px !important;
@@ -1340,7 +1338,6 @@
             margin: 2px 0 !important;
         }
 
-        /* bottom-right zoom pill */
         #cmd-zoom-pill {
             position: fixed !important;
             bottom: 22px !important;
@@ -1365,7 +1362,7 @@
             cursor: pointer !important;
         }
 
-        /* bottom progress bar */
+        /* bottom scrubber */
         #cmd-read-bar-wrap {
             position: fixed !important;
             bottom: 0 !important;
@@ -1442,7 +1439,7 @@
             opacity: 1 !important;
         }
 
-        /* shortcuts & settings popovers */
+        /* popovers */
         .cmd-popover-card {
             position: fixed !important;
             top: 56px !important;
@@ -1470,79 +1467,6 @@
         }
         #cmd-settings-card {
             width: 316px !important;
-        }
-
-        /* embedded forums mini-browser window */
-        #cmd-forum-modal {
-            position: fixed !important;
-            top: 56px !important;
-            right: 62px !important;
-            z-index: 2147483647 !important;
-            width: min(560px, calc(100vw - 84px)) !important;
-            height: min(76vh, 720px) !important;
-            background: var(--cmd-popover) !important;
-            backdrop-filter: blur(16px) !important;
-            border: 1px solid var(--cmd-border) !important;
-            border-radius: 8px !important;
-            box-shadow: 0 18px 44px rgba(0, 0, 0, 0.65) !important;
-            display: none !important;
-            flex-direction: column !important;
-            overflow: hidden !important;
-            color: var(--cmd-text) !important;
-            font-size: 12px !important;
-            resize: both !important;
-            min-width: 320px !important;
-            min-height: 280px !important;
-        }
-        #cmd-forum-modal.open {
-            display: flex !important;
-        }
-        .cmd-forum-header {
-            display: flex !important;
-            align-items: center !important;
-            justify-content: space-between !important;
-            padding: 8px 12px !important;
-            border-bottom: 1px solid var(--cmd-border) !important;
-            background: rgba(128, 128, 128, 0.08) !important;
-            gap: 8px !important;
-            flex-shrink: 0 !important;
-        }
-        .cmd-forum-header-actions {
-            display: flex !important;
-            align-items: center !important;
-            gap: 8px !important;
-        }
-        .cmd-forum-ext {
-            color: var(--cmd-accent) !important;
-            text-decoration: none !important;
-            font-size: 11px !important;
-            padding: 2px 6px !important;
-            border-radius: 4px !important;
-            border: 1px solid color-mix(in srgb, var(--cmd-accent) 40%, transparent) !important;
-        }
-        .cmd-forum-ext:hover {
-            background: color-mix(in srgb, var(--cmd-accent) 16%, transparent) !important;
-        }
-        .cmd-forum-close {
-            background: transparent !important;
-            border: none !important;
-            color: var(--cmd-muted) !important;
-            cursor: pointer !important;
-            font-size: 15px !important;
-            line-height: 1 !important;
-            padding: 2px 5px !important;
-            border-radius: 4px !important;
-        }
-        .cmd-forum-close:hover {
-            color: var(--cmd-text) !important;
-            background: rgba(128, 128, 128, 0.16) !important;
-        }
-        #cmd-forum-frame {
-            flex: 1 1 auto !important;
-            width: 100% !important;
-            height: 100% !important;
-            border: none !important;
-            background: #191a1c !important;
         }
 
         .cmd-brand-header {
@@ -1777,6 +1701,7 @@
     const SCRATCH_CANVAS = document.createElement('canvas');
     const SCRATCH_CTX = SCRATCH_CANVAS.getContext('2d', { willReadFrequently: true });
 
+    // scan uniform white/black margins on a downsampled pass
     function detectBorderInsets(img) {
         if (!SCRATCH_CTX || !img.naturalWidth || !img.naturalHeight) return null;
         const sampleW = Math.min(240, img.naturalWidth);
@@ -1844,6 +1769,7 @@
         }
     }
 
+    // halving steps keep sharp lineart from aliasing when downscaled
     function maybeDownscaleSharp(img) {
         if (!PREFS.dataSaver || !SCRATCH_CTX || !img.naturalWidth || img.dataset.downscaled) return;
         const targetW = Math.max(window.innerWidth * (window.devicePixelRatio || 1), 1200);
@@ -2007,6 +1933,7 @@
         });
     }
 
+    // at-home tokens expire after ~15m; swap in a fresh baseUrl if a slow read hits 404
     async function refreshAtHomeBaseUrl(chapterId) {
         if (!chapterId || STATE.activeChapterId !== chapterId) return false;
         if (STATE.atHomeRefreshPromise) return STATE.atHomeRefreshPromise;
@@ -2041,6 +1968,7 @@
         return STATE.atHomeRefreshPromise;
     }
 
+    // grab oidc access_token from MangaDex's storage if logged in
     function getMangaDexAuthToken() {
         const stores = [window.localStorage, window.sessionStorage];
         for (const store of stores) {
@@ -2114,120 +2042,7 @@
         } catch (_) {}
     }
 
-function gmForumRequest(method, targetUrl, bodyData = null, extraHeaders = {}) {
-        return new Promise((resolve, reject) => {
-            GM_xmlhttpRequest({
-                method,
-                url: targetUrl,
-                anonymous: false, // sends your real forums.mangadex.org session cookies
-                headers: Object.assign({
-                    'Accept': 'text/html,application/xhtml+xml,application/json;q=0.9,*/*;q=0.8'
-                }, extraHeaders),
-                data: bodyData || undefined,
-                timeout: 15000,
-                onload: res => {
-                    if (res.status >= 200 && res.status < 400) {
-                        resolve({
-                            html: res.responseText || '',
-                            finalUrl: res.finalUrl || targetUrl
-                        });
-                    } else {
-                        reject(new Error(`HTTP ${res.status}`));
-                    }
-                },
-                onerror: () => reject(new Error('Network error')),
-                ontimeout: () => reject(new Error('Timeout'))
-            });
-        });
-    }
-
-    async function loadForumUrlIntoFrame(targetUrl) {
-        const frame = document.getElementById('cmd-forum-frame');
-        const extLink = document.getElementById('cmd-forum-ext');
-        if (!frame) return;
-
-        if (extLink) extLink.href = targetUrl;
-        STATE.forumLoadedUrl = targetUrl;
-        frame.srcdoc = `<!doctype html><html><body style="background:#191a1c;color:#a1a1aa;font-family:monospace;padding:16px;font-size:12px;">Loading ${targetUrl}...</body></html>`;
-
-        try {
-            const { html, finalUrl } = await gmForumRequest('GET', targetUrl);
-            if (extLink) extLink.href = finalUrl;
-
-            const helperScript = `
-                <base href="${finalUrl}">
-                <style>
-                    .p-body-inner { padding-left: 8px !important; padding-right: 8px !important; }
-                    .p-footer, .p-breadcrumbs--bottom { display: none !important; }
-                </style>
-                <script>
-                    document.addEventListener('click', (e) => {
-                        const a = e.target.closest('a[href]');
-                        if (!a) return;
-                        const href = a.getAttribute('href');
-                        if (!href || href.startsWith('#') || href.startsWith('javascript:')) return;
-                        const resolved = new URL(a.href, document.baseURI);
-                        if (resolved.hostname === 'forums.mangadex.org') {
-                            e.preventDefault();
-                            window.parent.postMessage({ type: 'cmd-forum-nav', url: resolved.href }, '*');
-                        } else {
-                            a.target = '_blank';
-                            a.rel = 'noopener noreferrer';
-                        }
-                    }, true);
-
-                    document.addEventListener('submit', (e) => {
-                        const form = e.target;
-                        if (!form || !form.action) return;
-                        const resolved = new URL(form.action, document.baseURI);
-                        if (resolved.hostname !== 'forums.mangadex.org') return;
-                        e.preventDefault();
-                        const fd = new FormData(form);
-                        const params = new URLSearchParams();
-                        for (const [k, v] of fd.entries()) {
-                            if (typeof v === 'string') params.append(k, v);
-                        }
-                        window.parent.postMessage({
-                            type: 'cmd-forum-submit',
-                            url: resolved.href,
-                            method: (form.method || 'POST').toUpperCase(),
-                            body: params.toString()
-                        }, '*');
-                    }, true);
-                <\/script>
-            `;
-
-            const patchedHtml = html.includes('<head>')
-                ? html.replace('<head>', `<head>${helperScript}`)
-                : `${helperScript}${html}`;
-
-            frame.removeAttribute('src');
-            frame.srcdoc = patchedHtml;
-        } catch (err) {
-            frame.srcdoc = `<!doctype html><html><body style="background:#191a1c;color:#f87171;font-family:monospace;padding:16px;font-size:12px;">Failed to load forum page (${err.message}).<br><br><a href="${targetUrl}" target="_blank" style="color:#ff6740;">Open directly in tab ↗</a></body></html>`;
-        }
-    }
-
-    window.addEventListener('message', async (e) => {
-        if (!e.data || typeof e.data !== 'object') return;
-        if (e.data.type === 'cmd-forum-nav' && e.data.url) {
-            loadForumUrlIntoFrame(e.data.url);
-        } else if (e.data.type === 'cmd-forum-submit' && e.data.url) {
-            try {
-                const { finalUrl } = await gmForumRequest(
-                    e.data.method || 'POST',
-                    e.data.url,
-                    e.data.body,
-                    { 'Content-Type': 'application/x-www-form-urlencoded; charset=UTF-8' }
-                );
-                loadForumUrlIntoFrame(finalUrl);
-            } catch (_) {
-                loadForumUrlIntoFrame(e.data.url);
-            }
-        }
-    });
-
-let forumPopupRef = null;
+    let forumPopupRef = null;
 
     function openForumThread() {
         if (!STATE.forumThreadId) return;
@@ -2259,7 +2074,7 @@ let forumPopupRef = null;
         );
         STATE.forumLoadedUrl = threadUrl;
 
-        // fallback if firefox popup blocker intercepted it
+        // fallback if popup blocker ate it
         if (!forumPopupRef) {
             window.open(threadUrl, '_blank', 'noopener,noreferrer');
         }
@@ -2362,6 +2177,7 @@ let forumPopupRef = null;
         return img;
     }
 
+    // 4-worker pool fetching forward from current page, then wrapping backward
     async function startFullChapterPreload(chapterId, startIdx = 0) {
         STATE.preloadAbort = false;
         const total = STATE.pages.length;
@@ -2557,6 +2373,7 @@ let forumPopupRef = null;
         if (turnDirection > 0) slide.classList.add('anim-in-next');
         else if (turnDirection < 0) slide.classList.add('anim-in-prev');
 
+        // re-evaluate pairing once async image dimensions arrive
         const onDimsLoaded = () => {
             if (PREFS.spread && PREFS.mode === 'paged' && STATE.currentPage === idx) {
                 const nowPaired = canPairAt(idx);
@@ -2634,7 +2451,6 @@ let forumPopupRef = null;
         document.getElementById('cmd-help-card')?.classList.remove('open');
         document.getElementById('cmd-settings-card')?.classList.remove('open');
         document.getElementById('cmd-ch-dropdown')?.classList.remove('open');
-        document.getElementById('cmd-forum-modal')?.classList.remove('open');
     }
 
     function toggleHelpCard(forceState) {
@@ -3380,45 +3196,7 @@ let forumPopupRef = null;
         settingsCard.className = 'cmd-popover-card';
         settingsCard.addEventListener('click', e => e.stopPropagation());
 
-        const forumModal = document.createElement('div');
-        forumModal.id = 'cmd-forum-modal';
-        forumModal.addEventListener('click', e => e.stopPropagation());
-
-        const forumHeader = document.createElement('div');
-        forumHeader.className = 'cmd-forum-header';
-        const forumTitle = document.createElement('span');
-        forumTitle.id = 'cmd-forum-title';
-        forumTitle.className = 'cmd-brand-title';
-        forumTitle.textContent = t('forumThread');
-
-        const forumActions = document.createElement('div');
-        forumActions.className = 'cmd-forum-header-actions';
-        const forumExt = document.createElement('a');
-        forumExt.id = 'cmd-forum-ext';
-        forumExt.className = 'cmd-forum-ext';
-        forumExt.target = '_blank';
-        forumExt.rel = 'noopener noreferrer';
-        forumExt.textContent = t('openExternal');
-
-        const forumClose = document.createElement('button');
-        forumClose.className = 'cmd-forum-close';
-        forumClose.textContent = '×';
-        forumClose.onclick = () => {
-            STATE.forumOpen = false;
-            forumModal.classList.remove('open');
-            updateChrome();
-        };
-
-        forumActions.append(forumExt, forumClose);
-        forumHeader.append(forumTitle, forumActions);
-
-        const forumFrame = document.createElement('iframe');
-        forumFrame.id = 'cmd-forum-frame';
-        forumFrame.setAttribute('loading', 'lazy');
-
-        forumModal.append(forumHeader, forumFrame);
-
-        root.append(topPill, dock, zoomPill, barWrap, chDropdown, helpCard, settingsCard, forumModal);
+        root.append(topPill, dock, zoomPill, barWrap, chDropdown, helpCard, settingsCard);
     }
 
     function cleanupViewer(keepUi = false) {
@@ -3441,8 +3219,6 @@ let forumPopupRef = null;
         STATE.forumThreadId = null;
         STATE.forumReplies = null;
         STATE.forumLoadedUrl = null;
-        const frame = document.getElementById('cmd-forum-frame');
-        if (frame) frame.src = 'about:blank';
         STATE.lastRenderedPage = -1;
         closeAllPopovers();
         const chLabel = document.getElementById('cmd-ch-label');
@@ -3900,6 +3676,7 @@ let forumPopupRef = null;
         }
     }
 
+    // hook SPA route transitions
     function checkRoute(pathname = location.pathname) {
         const match = pathname.match(/^\/chapter\/([0-9a-f-]{36})/i);
         if (match) {
