@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         MDReader+
 // @namespace    local.mdex.reader
-// @version      0.2-beta
+// @version      0.2.1-beta
 // @author       PS2Comrade
 // @description  (maybe) a better reader for MangaDex
 // @match        *://mangadex.org/*
@@ -212,7 +212,7 @@
             settingsTitle: 'Ustawienia',
             langSection: 'Języki',
             uiLang: 'Język interfejsu',
-            fallbackLangs: 'Jęki zapasowe',
+            fallbackLangs: 'Jęzki zapasowe',
             fallbackHint: 'Używane po kolei, gdy rozdział jest niedostępny w bieżącym języku',
             displaySection: 'Wyświetlanie',
             themePreset: 'Motyw',
